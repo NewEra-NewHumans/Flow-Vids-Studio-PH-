@@ -22,7 +22,13 @@ import {
   normalizeFileStem,
   resolveUrl,
 } from './flow-frame-assets.js';
-import { detectGateError, dismissFlowBenignPopups, isProjectSubpage } from './flow-gate-account.js';
+import {
+  detectGateError,
+  dismissFlowBenignPopups,
+  isProjectSubpage,
+  isProjectWorkspaceReady,
+  listVisibleFlowButtons,
+} from './flow-gate-account.js';
 import {
   closeSettingsOverlayAndWait,
   verifyLiveModelAndCostBeforeSubmit,
@@ -1141,6 +1147,18 @@ export async function fillPromptAndSubmit(params: {
   detectGateError();
   if (queryFirstSafe(document, '[role="dialog"], mat-dialog-container, .cdk-overlay-backdrop.cdk-overlay-backdrop-showing')) {
     await dismissFlowBenignPopups({ closeTransientOverlays: false, maxPasses: 4 });
+  }
+  // Never fill the home / project-list prompt box: generation must happen
+  // inside a real /project/<id> workspace.
+  if (!isProjectWorkspaceReady()) {
+    const buttons = listVisibleFlowButtons();
+    return {
+      ok: false,
+      submitNotAccepted: true,
+      error:
+        `Flow 不在项目内（当前 ${String(location.href || '')}），未填提示词、未点击生成。` +
+        (buttons.length ? `页面按钮：${buttons.join(' / ')}` : '页面上未找到可点击按钮'),
+    };
   }
   const prompt = String(params?.prompt ?? '');
   const getEditor = () =>

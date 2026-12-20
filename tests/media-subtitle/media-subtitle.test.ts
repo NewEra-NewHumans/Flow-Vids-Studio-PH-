@@ -11,6 +11,7 @@ import {
   detectMediaHeaderFormat,
   relocateClip,
   verifyClipFile,
+  waitForStableClipFile,
 } from '../../src/infrastructure/media/clip-relocator.js';
 import {
   buildReencodeFilterComplex,
@@ -290,6 +291,41 @@ describe('clip-relocator', () => {
         segmentId: 'bad2',
       }),
     ).rejects.toThrow(/header signature/i);
+  });
+
+  it('waits for a just-downloaded clip to finish landing before relocating', async () => {
+    // Chrome's complete event can fire before the file appears / finishes
+    // flushing; relocate must tolerate the lag instead of failing the segment.
+    const latePath = path.join(rootTmpDir, 'late-download.mp4');
+    const payload = createSyntheticMp4Buffer(8192);
+    const writer = (async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await writeFile(latePath, payload.subarray(0, 512));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await writeFile(latePath, payload);
+    })();
+
+    const res = await relocateClip({
+      sourcePath: latePath,
+      projectOutputDir: path.join(rootTmpDir, 'proj-late'),
+      segmentIndex: 0,
+      segmentId: 'late1',
+      stabilityTimeoutMs: 5_000,
+    });
+    await writer;
+    expect(res.sizeBytes).toBe(8192);
+    expect(existsSync(res.targetPath)).toBe(true);
+
+    const stable = await waitForStableClipFile(res.targetPath, { timeoutMs: 2_000 });
+    expect(stable.valid).toBe(true);
+
+    // A stable corrupt file fails fast, without burning the whole timeout.
+    const corruptPath = path.join(rootTmpDir, 'stable-corrupt.mp4');
+    await writeFile(corruptPath, Buffer.alloc(4096, 0x42));
+    const startedAt = Date.now();
+    const corrupt = await waitForStableClipFile(corruptPath, { timeoutMs: 5_000 });
+    expect(corrupt.valid).toBe(false);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 
   it('safely removes temp directories and never throws on missing or root paths', async () => {

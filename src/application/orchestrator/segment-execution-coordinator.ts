@@ -35,7 +35,12 @@ import type { BrowserServiceRegistry } from '../../infrastructure/bridge/browser
 import { CdpSessionRelay } from '../../infrastructure/bridge/cdp-session-relay.js';
 import type { TabWorkerCluster } from '../../infrastructure/bridge/tab-worker-cluster.js';
 import type { WsGateway } from '../../infrastructure/bridge/ws-gateway.js';
-import { archiveClip, relocateClip } from '../../infrastructure/media/clip-relocator.js';
+import {
+  archiveClip,
+  buildClipTargetPath,
+  relocateClip,
+  verifyClipFile,
+} from '../../infrastructure/media/clip-relocator.js';
 import type { ComponentManager } from '../../infrastructure/media/component-manager.js';
 import { refineEdgeTrimWithVad } from '../../infrastructure/media/silence-trim.js';
 import {
@@ -1169,7 +1174,26 @@ export class SegmentExecutionCoordinator {
       projectOutputDir,
       segmentIndex: segment.segmentIndex,
       segmentId: segment.id,
+      // Chrome's complete event can precede the file fully landing on disk
+      // (rename from .crdownload, flush, antivirus lock on Windows).
+      stabilityTimeoutMs: 20_000,
     });
+
+    // Register the landed clip immediately: if probing/QC below throws, the
+    // segment must still point at the file in the output directory instead
+    // of looking deleted while the video sits unrecognized on disk.
+    await this.projectService.updateSegmentState(
+      projectId,
+      segmentId,
+      (seg) => ({
+        ...seg,
+        status: 'qc_checking',
+        videoPath: relocated.targetPath,
+        awaitingClaim: false,
+        updatedAt: Date.now(),
+      }),
+      { broadcastProject: true },
+    );
 
     const resolvedBins = await this.componentManager.resolvePaths();
     const silenceOptions = {
@@ -1191,13 +1215,38 @@ export class SegmentExecutionCoordinator {
       edgeMetrics = null;
     }
 
-    const probe =
-      edgeMetrics?.probe ??
-      (await probeVideoClip(
-        relocated.targetPath,
-        resolvedBins.ffprobePath ?? undefined,
-        { ffmpegPath: resolvedBins.ffmpegPath ?? undefined, signal: AbortSignal.timeout(15_000) },
-      ));
+    let probe = edgeMetrics?.probe ?? null;
+    if (!probe) {
+      try {
+        probe = await probeVideoClip(
+          relocated.targetPath,
+          resolvedBins.ffprobePath ?? undefined,
+          { ffmpegPath: resolvedBins.ffmpegPath ?? undefined, signal: AbortSignal.timeout(15_000) },
+        );
+      } catch (err) {
+        // The clip is downloaded and registered; a probe failure must not
+        // orphan it or trigger a paid re-generation. Keep it for review.
+        const message = err instanceof Error ? err.message : String(err);
+        const saved = await this.projectService.updateSegmentState(
+          projectId,
+          segmentId,
+          (seg) => ({
+            ...seg,
+            status: 'needs_check',
+            progress: 100,
+            videoPath: relocated.targetPath,
+            awaitingClaim: false,
+            ...(clientId ? { assignedClientId: clientId } : {}),
+            assignedEmail: currentEmail,
+            mediaId: mediaId ?? seg.mediaId,
+            error: `成片已下载保留，质检探针失败请复查：${message}`,
+            updatedAt: Date.now(),
+          }),
+          { broadcastProject: true },
+        );
+        return { status: 'needs_check', segment: saved?.segment ?? null };
+      }
+    }
     const executedModelSpec = findModelSpec(
       executedModelId ?? project.modelId,
       settings.modelSpecs,
@@ -1853,10 +1902,92 @@ export class SegmentExecutionCoordinator {
     }
   }
 
+  /**
+   * Re-claim clips that already landed in the project output directory but
+   * were never registered on their segment (download finished, then probing,
+   * QC, a crash, or a restart interrupted registration). The deterministic
+   * clips/seg_<NNN>_<segmentId>.mp4 path identifies the segment, so this
+   * never spends credits and never deletes the file.
+   */
+  public async recoverLocalClipsForProject(
+    projectId: string,
+    options: { segmentIds?: string[] } = {},
+  ): Promise<{ claimedCount: number; needsCheckClaimedCount: number }> {
+    const project = this.projectService.getProject(projectId);
+    if (!project) return { claimedCount: 0, needsCheckClaimedCount: 0 };
+    const segmentIdFilter =
+      Array.isArray(options.segmentIds) && options.segmentIds.length > 0
+        ? new Set(options.segmentIds)
+        : null;
+    const outputDir = this.resolveProjectOutputDir(project);
+    let claimedCount = 0;
+    let needsCheckClaimedCount = 0;
+
+    for (const segment of project.segments) {
+      if (segmentIdFilter && !segmentIdFilter.has(segment.id)) continue;
+      if (segment.status === 'ready') continue;
+      if (!segmentIdFilter && this.deps.hasInFlightSegment(segment.id)) continue;
+      // A speech-QA retry keeps the rejected original at the target path;
+      // recovering it would silently undo the planned re-run.
+      if (segment.speechQaStatus === 'retrying' && segment.qaFallback) continue;
+      const wasSubmitted =
+        segment.awaitingClaim ||
+        Boolean(segment.mediaId) ||
+        (segment.retryCount ?? 0) > 0 ||
+        ['needs_check', 'failed', 'qc_checking', 'downloading', 'polling',
+          'submitting', 'claimed', 'uploading'].includes(segment.status);
+      if (!wasSubmitted) continue;
+
+      const targetPath = buildClipTargetPath(outputDir, segment.segmentIndex, segment.id);
+      const candidatePath =
+        segment.videoPath && fs.existsSync(segment.videoPath)
+          ? segment.videoPath
+          : targetPath;
+      if (segment.videoPath === candidatePath && segment.status === 'needs_check' &&
+          !segment.awaitingClaim) {
+        // Already registered and awaiting user review; do not re-finalize.
+        continue;
+      }
+      const check = await verifyClipFile(candidatePath).catch(() => null);
+      if (!check?.valid) continue;
+
+      try {
+        const finalized = await this.finalizeDownloadedSegmentClip({
+          projectId,
+          segmentId: segment.id,
+          clientId: segment.assignedClientId ?? null,
+          browserLabel: segment.assignedBrowserLabel ?? null,
+          email: segment.assignedEmail ?? '',
+          platform: segment.assignedPlatform ?? project.platform,
+          downloadedFilePath: candidatePath,
+          mediaId: segment.mediaId ?? null,
+          downloadUrl: null,
+          logLabel: '本地成片认领完成',
+          finalizeAfter: false,
+          skipSpeechRetry: true,
+        });
+        if (finalized.status === 'ready') {
+          claimedCount += 1;
+        } else if (finalized.status === 'needs_check' && finalized.segment?.videoPath) {
+          claimedCount += 1;
+          needsCheckClaimedCount += 1;
+        }
+      } catch {
+        // Leave the file and segment untouched for a later claim attempt.
+      }
+    }
+    return { claimedCount, needsCheckClaimedCount };
+  }
+
   public async claimBrowserClipsForProject(
     projectId: string,
     options: { clientIds?: string[]; segmentIds?: string[]; silent?: boolean } = {},
   ): Promise<ClaimBrowserClipsResponse> {
+    // Local output-directory recovery first: a clip already on disk must be
+    // recognized before any browser scan or re-generation is considered.
+    const localRecovered = await this.recoverLocalClipsForProject(projectId, {
+      segmentIds: options.segmentIds,
+    }).catch(() => ({ claimedCount: 0, needsCheckClaimedCount: 0 }));
     const project = this.projectService.getProject(projectId);
     if (!project) {
       throw new ServiceHttpError(404, 'PROJECT_NOT_FOUND', `Project not found: ${projectId}`);
@@ -1914,10 +2045,14 @@ export class SegmentExecutionCoordinator {
       }));
 
     if (unfinishedTargets.length === 0 && unfinishedVidsTargets.length === 0) {
+      if (localRecovered.claimedCount > 0) {
+        await this.deps.maybeFinalizeProject(projectId);
+      }
       return {
-        project,
+        project: this.projectService.getProject(projectId) ?? project,
         scannedBrowsers: 0,
-        claimedCount: 0,
+        claimedCount: localRecovered.claimedCount,
+        needsCheckClaimedCount: localRecovered.needsCheckClaimedCount,
         inProgressCount: 0,
         ambiguousCount: 0,
         skippedErrorCount: 0,
@@ -2330,7 +2465,7 @@ export class SegmentExecutionCoordinator {
       skippedErrorCount += vidsRes.skippedErrorCount;
     }
 
-    if (claimedCount > 0) {
+    if (claimedCount + localRecovered.claimedCount > 0) {
       await this.deps.maybeFinalizeProject(projectId);
     }
 
@@ -2338,8 +2473,8 @@ export class SegmentExecutionCoordinator {
     return {
       project: latestProject,
       scannedBrowsers,
-      claimedCount,
-      needsCheckClaimedCount,
+      claimedCount: claimedCount + localRecovered.claimedCount,
+      needsCheckClaimedCount: needsCheckClaimedCount + localRecovered.needsCheckClaimedCount,
       inProgressCount,
       ambiguousCount,
       skippedErrorCount,

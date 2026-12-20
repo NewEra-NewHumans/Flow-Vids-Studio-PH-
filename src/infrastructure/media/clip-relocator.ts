@@ -35,6 +35,8 @@ export interface RelocateClipOptions {
   minSizeBytes?: number;
   /** Force copy-to-tmp + atomic rename path (useful for testing EXDEV behavior) */
   forceCopyThenRename?: boolean;
+  /** Wait for a just-downloaded file to finish landing before verifying (ms) */
+  stabilityTimeoutMs?: number;
 }
 
 export interface RelocateClipResult {
@@ -120,7 +122,21 @@ export async function verifyClipFile(
     };
   }
 
-  const handle = await open(filePath, 'r');
+  let handle;
+  try {
+    handle = await open(filePath, 'r');
+  } catch (err) {
+    // Windows antivirus / Chrome may briefly lock a just-downloaded file.
+    // Report invalid instead of throwing so callers can wait and retry.
+    const code = getErrnoCode(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      valid: false,
+      format: 'unknown',
+      sizeBytes,
+      reason: `Clip file not readable yet${code ? ` (${code})` : ''}: ${msg}`,
+    };
+  }
   try {
     const header = Buffer.alloc(Math.min(HEADER_READ_BYTES, sizeBytes));
     const { bytesRead } = await handle.read(header, 0, header.length, 0);
@@ -135,8 +151,55 @@ export async function verifyClipFile(
       };
     }
     return { valid: true, format, sizeBytes };
+  } catch (err) {
+    const code = getErrnoCode(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      valid: false,
+      format: 'unknown',
+      sizeBytes,
+      reason: `Clip file not readable yet${code ? ` (${code})` : ''}: ${msg}`,
+    };
   } finally {
     await handle.close().catch(() => undefined);
+  }
+}
+
+const TRANSIENT_CLIP_REASON_RE =
+  /not accessible|not readable yet|too small|ENOENT|EBUSY|EPERM|EACCES/i;
+
+/**
+ * Wait until a just-downloaded clip is fully on disk: Chrome's download
+ * "complete" event can fire while the file is still being renamed from
+ * .crdownload, flushed, or briefly locked by antivirus on Windows.
+ * Polls until the file verifies and its size is stable across two checks.
+ * A stable file with a bad header fails fast instead of waiting.
+ */
+export async function waitForStableClipFile(
+  filePath: string,
+  options: { timeoutMs?: number; pollMs?: number; minSizeBytes?: number } = {},
+): Promise<ClipSignatureCheckResult> {
+  const timeoutMs = Math.max(0, options.timeoutMs ?? 15_000);
+  const pollMs = Math.max(10, options.pollMs ?? 400);
+  const deadline = Date.now() + timeoutMs;
+  let lastSize = -1;
+  let lastCheck = await verifyClipFile(filePath, options.minSizeBytes);
+  for (;;) {
+    if (lastCheck.valid && lastCheck.sizeBytes === lastSize) return lastCheck;
+    if (lastCheck.valid) {
+      lastSize = lastCheck.sizeBytes;
+    } else if (!TRANSIENT_CLIP_REASON_RE.test(lastCheck.reason ?? '')) {
+      return lastCheck;
+    } else if (lastCheck.sizeBytes > 0 && lastCheck.sizeBytes === lastSize &&
+        /too small/i.test(lastCheck.reason ?? '')) {
+      // Size stopped growing and is still too small: genuinely truncated.
+      return lastCheck;
+    } else {
+      lastSize = lastCheck.sizeBytes;
+    }
+    if (Date.now() >= deadline) return lastCheck;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    lastCheck = await verifyClipFile(filePath, options.minSizeBytes);
   }
 }
 
@@ -258,7 +321,12 @@ export async function archiveClip(file: string, reason: 'manual' | 'previous'): 
  */
 export async function relocateClip(options: RelocateClipOptions): Promise<RelocateClipResult> {
   const minSizeBytes = options.minSizeBytes ?? MIN_VALID_CLIP_BYTES;
-  const check = await verifyClipFile(options.sourcePath, minSizeBytes);
+  const check = options.stabilityTimeoutMs
+    ? await waitForStableClipFile(options.sourcePath, {
+        timeoutMs: options.stabilityTimeoutMs,
+        minSizeBytes,
+      })
+    : await verifyClipFile(options.sourcePath, minSizeBytes);
   if (!check.valid) {
     throw new Error(check.reason ?? `Invalid clip file: ${options.sourcePath}`);
   }
@@ -293,10 +361,25 @@ export async function relocateClip(options: RelocateClipOptions): Promise<Reloca
   }
 
   if (options.preservePrevious) await archiveClip(targetPath, 'previous');
-  const strategyUsed = await moveFileAtomically(options.sourcePath, targetPath, {
-    keepSource: options.keepSource,
-    forceCopyThenRename: options.forceCopyThenRename,
-  });
+  // A just-downloaded file (or an existing target being previewed) can be
+  // briefly locked on Windows; retry transient lock errors instead of
+  // orphaning a completed download.
+  let strategyUsed: 'rename' | 'copy_rename';
+  const moveDeadline = Date.now() + (options.stabilityTimeoutMs ?? 0);
+  for (;;) {
+    try {
+      strategyUsed = await moveFileAtomically(options.sourcePath, targetPath, {
+        keepSource: options.keepSource,
+        forceCopyThenRename: options.forceCopyThenRename,
+      });
+      break;
+    } catch (err) {
+      const code = getErrnoCode(err);
+      const transient = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
+      if (!transient || Date.now() >= moveDeadline) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
 
   return {
     targetPath,

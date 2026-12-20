@@ -360,7 +360,13 @@ export class SchedulerCoordinator {
       const proj = this.projectService.getProject(pid);
       if (
         proj &&
-        proj.segments.some((s) => !s.videoPath && (s.status === 'needs_check' || s.status === 'failed'))
+        proj.segments.some(
+          (s) =>
+            !s.videoPath &&
+            (s.status === 'needs_check' ||
+              s.status === 'failed' ||
+              (s.status === 'pending' && (s.awaitingClaim || (s.retryCount ?? 0) > 0))),
+        )
       ) {
         await this.deps.claimBrowserClipsForProject(pid, { silent: true }).catch(() => undefined);
       }

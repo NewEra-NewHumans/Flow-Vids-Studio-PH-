@@ -821,6 +821,86 @@ describe('Worker Gate Detection & TreeWalker Safety', () => {
     return node;
   }
 
+  it('studio--flow home page prompt box is not a project: ensure clicks New project, fill refuses on home', async () => {
+    const makeHomeGlobals = (onNewProject: () => void, loc: Record<string, unknown>) => {
+      const promptBox = makeDomNode({ tagName: 'FLOW-BASE-PROMPT-BOX', textContent: 'What do you want to create?' });
+      const projectsPage = makeDomNode({ tagName: 'FLOW-PROJECTS-PAGE' });
+      const newProjectBtn = makeDomNode({
+        tagName: 'BUTTON',
+        textContent: 'New project',
+        onClick: onNewProject,
+      });
+      const settingsBtn = makeDomNode({ tagName: 'BUTTON', textContent: 'Settings' });
+      return {
+        location: loc,
+        document: {
+          title: 'Google Flow',
+          body: { innerText: 'Google Flow New project', childNodes: [] },
+          querySelector: (sel: string) => {
+            if (sel.includes('flow-projects-page')) return projectsPage;
+            if (sel.includes('flow-base-prompt-box')) return promptBox;
+            return null;
+          },
+          querySelectorAll: (sel: string) =>
+            sel === 'button, a, [role="button"]' ? [newProjectBtn, settingsBtn] : [],
+          dispatchEvent: () => true,
+        },
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      };
+    };
+
+    // ensureProjectWorkspace must click into a project even though the home
+    // page already shows a prompt box.
+    let curPath = '/';
+    let curHref = 'https://flow.google.com/';
+    let newProjectClicks = 0;
+    const homeLoc = {
+      get href() { return curHref; },
+      origin: 'https://flow.google.com',
+      get pathname() { return curPath; },
+      assign: (u: string) => {
+        curHref = u;
+        curPath = new URL(u).pathname;
+      },
+    };
+    const worker = await compileAndRunWorker(
+      'extension/workers/studio--flow.ts',
+      makeHomeGlobals(() => {
+        newProjectClicks += 1;
+        curPath = '/project/p-home-1';
+        curHref = 'https://flow.google.com/project/p-home-1';
+      }, homeLoc),
+    );
+    const ping = (await worker.call('__ping__')) as { hasProjectPage: boolean };
+    expect(ping.hasProjectPage).toBe(false);
+    const entered = (await worker.call('ensureProjectWorkspace')) as {
+      entered: boolean;
+      url: string;
+    };
+    expect(newProjectClicks).toBe(1);
+    expect(entered.entered).toBe(true);
+    expect(entered.url).toBe('https://flow.google.com/project/p-home-1');
+
+    // fillPromptAndSubmit on the home page must refuse instead of filling
+    // the home prompt box, and report the visible buttons.
+    const homeWorker = await compileAndRunWorker(
+      'extension/workers/studio--flow.ts',
+      makeHomeGlobals(() => undefined, {
+        href: 'https://flow.google.com/',
+        origin: 'https://flow.google.com',
+        pathname: '/',
+        assign: () => undefined,
+      }),
+    );
+    const refused = (await homeWorker.call('fillPromptAndSubmit', {
+      prompt: 'hello',
+    })) as { ok: boolean; submitNotAccepted?: boolean; error?: string };
+    expect(refused.ok).toBe(false);
+    expect(refused.submitNotAccepted).toBe(true);
+    expect(refused.error).toContain('不在项目内');
+    expect(refused.error).toContain('New project');
+  });
+
   it.each([
     ['請重新登入', '確認', 'LOGIN_REQUIRED', 'LOGIN_REQUIRED', 'auth'],
     ['请完成人机验证', '确定', 'VERIFICATION_REQUIRED', 'VERIFICATION_REQUIRED', 'verification'],

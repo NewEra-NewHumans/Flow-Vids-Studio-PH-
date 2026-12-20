@@ -207,13 +207,18 @@ export class FlowTabSessionManager {
         progress: 0,
         message: 'Entering editable Flow /project/ workspace',
       });
-      const entered = await handle.call<{ entered: boolean; url: string }>(
+      const entered = await handle.call<{ entered: boolean; url: string; buttons?: string[] }>(
         'ensureProjectWorkspace',
         undefined,
         { timeoutMs: 35_000, signal: input.signal },
       );
-      if (!entered?.entered) {
-        throw new Error('Flow tab is not on an editable /project/ page and could not auto-enter one');
+      if (!entered?.entered || !/\/project\/[^/?#]+\/?(?:[?#].*)?$/.test(entered.url || '')) {
+        const buttons = entered?.buttons?.length
+          ? `页面按钮：${entered.buttons.join(' / ')}`
+          : '页面上未找到可点击按钮';
+        throw new Error(
+          `未能自动进入 Flow 项目页（当前 ${entered?.url || currentPageUrl || '未知'}），未填提示词。${buttons}`,
+        );
       }
       if (entered.url) currentPageUrl = entered.url;
       // Navigating from '/' into '/project/' invalidates any pre-project known/cached model state.

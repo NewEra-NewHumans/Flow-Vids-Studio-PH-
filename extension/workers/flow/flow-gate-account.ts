@@ -172,12 +172,27 @@ export function isAuxiliaryFlowRoute(pathname = String(location.pathname || ''))
 export function isProjectWorkspaceReady(): boolean {
   const pathname = String(location.pathname || '');
   if (isAuxiliaryFlowRoute(pathname) || isProjectSubpage(pathname)) return false;
-  if (/\/project\/[^/?#]+(?:\/)?$/i.test(pathname)) return true;
-  return Boolean(
-    document.querySelector(
-      'flow-base-prompt-box flow-ingredient-bar, flow-base-prompt-box flow-rich-text-editor .ProseMirror[contenteditable="true"]',
-    ),
-  );
+  // The Flow home / project-list page also renders a prompt box. Treating
+  // that as "inside a project" made automation fill the home prompt instead
+  // of entering a project first, so only a real /project/<id> URL counts.
+  return /\/project\/[^/?#]+(?:\/)?$/i.test(pathname);
+}
+
+export function listVisibleFlowButtons(limit = 20): string[] {
+  const labels: string[] = [];
+  const candidates = Array.from(
+    document.querySelectorAll('button, a, [role="button"]'),
+  ) as HTMLElement[];
+  for (const el of candidates) {
+    if (!isVisibleElement(el)) continue;
+    const label = (
+      String(el.textContent || '').replace(/\s+/g, ' ').trim() ||
+      String(el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()
+    ).slice(0, 60);
+    if (label && !labels.includes(label)) labels.push(label);
+    if (labels.length >= limit) break;
+  }
+  return labels;
 }
 
 export async function dismissFlowBenignPopups(options?: {
@@ -427,7 +442,11 @@ export async function waitForProjectHydratedAndClearPopups(): Promise<void> {
   }
 }
 
-export async function ensureProjectWorkspace(): Promise<{ entered: boolean; url: string }> {
+export async function ensureProjectWorkspace(): Promise<{
+  entered: boolean;
+  url: string;
+  buttons?: string[];
+}> {
   detectGateError();
   await dismissFlowBenignPopups({ closeTransientOverlays: false });
 
@@ -494,18 +513,22 @@ export async function ensureProjectWorkspace(): Promise<{ entered: boolean; url:
     }
   }
 
-  if (!isProjectWorkspaceReady()) {
+  // Clicking "New project" (or an existing project) must land on a real
+  // /project/<id> URL. Some layouts open a menu first, so retry once with
+  // whatever trigger is visible after the first click.
+  for (let clickAttempt = 0; clickAttempt < 2 && !isProjectWorkspaceReady(); clickAttempt++) {
     const trigger = findNewProjectTrigger();
-    if (trigger) {
-      trigger.click();
-      const entered = await waitForCondition(() => {
-        detectGateError();
-        return isProjectWorkspaceReady() ? true : null;
-      }, 10_000);
-      if (entered) {
-        await sleep(300);
-        await dismissFlowBenignPopups({ closeTransientOverlays: false });
-      }
+    if (!trigger) break;
+    trigger.click();
+    const entered = await waitForCondition(() => {
+      detectGateError();
+      return isProjectWorkspaceReady() ? true : null;
+    }, 10_000);
+    if (entered) {
+      await sleep(300);
+      await dismissFlowBenignPopups({ closeTransientOverlays: false });
+    } else {
+      await dismissFlowBenignPopups({ closeTransientOverlays: false });
     }
   }
 
@@ -514,9 +537,11 @@ export async function ensureProjectWorkspace(): Promise<{ entered: boolean; url:
   } else {
     await dismissFlowBenignPopups({ closeTransientOverlays: false });
   }
+  const entered = isProjectWorkspaceReady();
   return {
-    entered: isProjectWorkspaceReady(),
+    entered,
     url: String(location.href || ''),
+    ...(entered ? {} : { buttons: listVisibleFlowButtons() }),
   };
 }
 
@@ -639,9 +664,12 @@ export async function probeGateAndCredits(
 
   const enteredRes = await ensureProjectWorkspace();
   if (!enteredRes.entered) {
+    const buttons = enteredRes.buttons?.length
+      ? `页面按钮：${enteredRes.buttons.join(' / ')}`
+      : '页面上未找到可点击按钮';
     throw makeCodedError(
       'BUSINESS_ERROR',
-      '未能自动进入 Flow 项目页（可能需同意条款或受地区限制），请点「去处理」进入项目页后点重试',
+      `未能自动进入 Flow 项目页（当前 ${enteredRes.url}，可能需同意条款或受地区限制），请点「去处理」进入项目页后点重试。${buttons}`,
     );
   }
 
