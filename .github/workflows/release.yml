@@ -42,10 +42,11 @@ jobs:
             release/*.exe
             release/*.zip
             release/*.blockmap
+            release/latest.yml
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS (arm64 DMG)
+    name: Build macOS (arm64 DMG + ZIP)
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -65,8 +66,8 @@ jobs:
           npm run typecheck
           npm run build
 
-      - name: Package macOS arm64 DMG
-        run: npx electron-builder --mac dmg --arm64 --publish never
+      - name: Package macOS arm64 DMG and ZIP
+        run: npx electron-builder --mac dmg zip --arm64 --publish never
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -74,7 +75,9 @@ jobs:
           name: macos-arm64-artifacts
           path: |
             release/*.dmg
+            release/*.zip
             release/*.blockmap
+            release/latest-mac.yml
           if-no-files-found: error
 
   publish-release:
