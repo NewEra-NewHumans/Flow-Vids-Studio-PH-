@@ -11,6 +11,35 @@ const VIDS_VISIBLE_FILTER_FN = `
     const value = String(el.getAttribute('data-generation-id') || '').trim();
     return el.tagName !== 'BUTTON' && ${VIDS_GENERATION_ID_RE}.test(value) ? value : null;
   };
+  const extractCardVideoSrc = (card) => {
+    if (!card) return '';
+    const vid = card.querySelector ? card.querySelector('video') : null;
+    const sourceEl = vid && vid.querySelector ? vid.querySelector('source') : null;
+    const candidates = [
+      String((vid && vid.currentSrc) || ''),
+      String((vid && vid.getAttribute && vid.getAttribute('src')) || ''),
+      String((sourceEl && sourceEl.getAttribute && sourceEl.getAttribute('src')) || ''),
+      String((vid && vid.getAttribute && vid.getAttribute('data-video-src')) || ''),
+      String((vid && vid.getAttribute && vid.getAttribute('data-src')) || ''),
+      String((card.getAttribute && card.getAttribute('data-video-src')) || ''),
+      String((card.getAttribute && card.getAttribute('data-src')) || ''),
+      String((card.getAttribute && card.getAttribute('data-download-url')) || ''),
+      String((card.getAttribute && card.getAttribute('data-media-url')) || ''),
+    ].map((v) => v.trim()).filter(Boolean);
+    return candidates.find((v) => v.startsWith('https://')) || candidates[0] || '';
+  };
+  const nudgeCardVideoLoad = (card) => {
+    try {
+      const vid = card && card.querySelector ? card.querySelector('video') : null;
+      for (const target of [card, vid]) {
+        if (!target || typeof target.dispatchEvent !== 'function') continue;
+        for (const type of ['mouseover', 'mouseenter', 'mousemove']) {
+          try { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true })); } catch (e) {}
+        }
+      }
+      if (vid && !vid.currentSrc && typeof vid.load === 'function') vid.load();
+    } catch (e) {}
+  };
   const VIDS_ALERT_SELECTOR = '[role="alert"], .docs-gm-snackbar, .appsElementsStackingSnackbarContainer, .appsDocsAiGenerativeaiVideoUiSidebarWizQuotaBanner';
   const isVisibleNode = (el) => {
     if (!el || !el.isConnected) return false;
@@ -675,8 +704,8 @@ export function buildVidsPollScript(baseline: {
     for (const card of fresh) {
       if (!isVisibleNode(card)) continue;
       const gid = generationId(card);
-      const vid = card.querySelector('video');
-      const src = vid ? (vid.currentSrc || vid.getAttribute('src') || '') : '';
+      const src = extractCardVideoSrc(card);
+      if (!src.startsWith('https://')) nudgeCardVideoLoad(card);
       if (
         src.startsWith('https://') &&
         !PROMO_RE.test(src) &&
@@ -712,19 +741,20 @@ export function buildVidsScanCardsScript(maxCards = 24): string {
         if (seenIds.has(gid)) continue;
         seenIds.add(gid);
       }
-      const vid = card.querySelector('video');
-      const rawSrc = vid ? String(vid.currentSrc || vid.getAttribute('src') || '').trim() : '';
+      const rawSrc = extractCardVideoSrc(card);
       const validSrc = rawSrc.startsWith('https://') && !PROMO_RE.test(rawSrc) ? rawSrc : null;
       if (validSrc) seenSrcs.add(validSrc);
+      else if (gid) nudgeCardVideoLoad(card);
       const isFailed = card.classList.contains('appsDocsAiGenerativeaiVideoUiSidebarWizFailedvideogenerationthumbnailContainer');
-      const hasProg = Boolean(card.querySelector('[role="progressbar"], mat-spinner, mat-progress-bar'));
+      const hasProg = Boolean(card.querySelector('[role="progressbar"], mat-spinner, mat-progress-bar')) ||
+        card.classList.contains('appsDocsAiGenerativeaiVideoUiSidebarWizGeneratingvideogenerationthumbnailContainer');
       const promptTxt = String(card.getAttribute('data-prompt') || card.getAttribute('aria-label') || '').trim() || null;
       cards.push({
         generationId: gid,
         mediaId: gid,
         videoSrc: validSrc,
         prompt: promptTxt,
-        inProgress: !isFailed && (hasProg || (Boolean(gid) && !validSrc)),
+        inProgress: !isFailed && hasProg,
         failed: isFailed,
       });
     }

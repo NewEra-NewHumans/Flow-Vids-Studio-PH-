@@ -339,6 +339,44 @@ import { dismissBenignDialogs } from './shared/dialog-dismiss.js';
     return el?.tagName !== 'BUTTON' && VIDS_GENERATION_ID_RE.test(value) ? value : '';
   }
 
+  // Vids thumbnails may lazy-load the real https src only on hover, expose it via
+  // <source> or data-* attributes, or hold a blob: preview URL. Collect every
+  // candidate so a finished clip is not missed just because currentSrc is empty.
+  function extractCardVideoSrc(card: Element | null): string {
+    if (!card) return '';
+    const vid = card.querySelector?.('video') as HTMLVideoElement | null;
+    const sourceEl = vid?.querySelector?.('source') as Element | null;
+    const candidates: string[] = [
+      String(vid?.currentSrc || ''),
+      String(vid?.getAttribute?.('src') || ''),
+      String(sourceEl?.getAttribute?.('src') || ''),
+      String(vid?.getAttribute?.('data-video-src') || ''),
+      String(vid?.getAttribute?.('data-src') || ''),
+      String(card.getAttribute?.('data-video-src') || ''),
+      String(card.getAttribute?.('data-src') || ''),
+      String(card.getAttribute?.('data-download-url') || ''),
+      String(card.getAttribute?.('data-media-url') || ''),
+    ].map((v) => v.trim()).filter(Boolean);
+    return candidates.find((v) => v.startsWith('https://') && !isPromoOrStockVideoSrc(v))
+      ?? candidates[0] ?? '';
+  }
+
+  function nudgeCardVideoLoad(card: Element | null): void {
+    if (!card) return;
+    try {
+      const vid = card.querySelector?.('video') as HTMLVideoElement | null;
+      for (const target of [card, vid]) {
+        if (!target || typeof target.dispatchEvent !== 'function') continue;
+        for (const type of ['mouseover', 'mouseenter', 'mousemove']) {
+          try {
+            target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+          } catch { /* mock/legacy DOM */ }
+        }
+      }
+      if (vid && !vid.currentSrc && typeof vid.load === 'function') vid.load();
+    } catch { /* best-effort lazy-load trigger only */ }
+  }
+
   function snapshotVidsBaseline(): {
     genIds: string[];
     videoSrcs: string[];
@@ -549,6 +587,7 @@ import { dismissBenignDialogs } from './shared/dialog-dismiss.js';
     error?: string;
     mediaId: string | null;
     url: string | null;
+    diag?: { freshCards: number; srcKind: string; hasProgress: boolean };
   } {
     const errState = checkVidsErrorState(params);
     if (errState.hasError) {
@@ -582,12 +621,21 @@ import { dismissBenignDialogs } from './shared/dialog-dismiss.js';
         mediaId: null, url: null };
     }
     let hasNewPendingCard = false;
+    let diagFreshCards = 0;
+    let diagSrcKind = 'none';
     for (const card of successCards) {
       if (!isVisibleCardOrMock(card)) continue;
       const gid = generationId(card);
       if (expectedId && gid !== expectedId) continue;
-      const vid = card.querySelector?.('video') as HTMLVideoElement | null;
-      const src = vid ? vid.currentSrc || vid.getAttribute?.('src') || '' : '';
+      const src = extractCardVideoSrc(card);
+      if (gid && !baseGenIds.has(gid)) {
+        diagFreshCards += 1;
+        if (src.startsWith('https://')) diagSrcKind = 'https';
+        else if (src.startsWith('blob:') && diagSrcKind === 'none') diagSrcKind = 'blob';
+        // Finished card without a downloadable https src yet: hover to trigger
+        // Vids' lazy thumbnail load, then keep polling instead of giving up.
+        if (!src.startsWith('https://')) nudgeCardVideoLoad(card);
+      }
       if (
         src.startsWith('https://') &&
         !isPromoOrStockVideoSrc(src) &&
@@ -645,6 +693,7 @@ import { dismissBenignDialogs } from './shared/dialog-dismiss.js';
       errorText: null,
       mediaId: null,
       url: null,
+      diag: { freshCards: diagFreshCards, srcKind: diagSrcKind, hasProgress },
     };
   }
 
@@ -701,14 +750,17 @@ import { dismissBenignDialogs } from './shared/dialog-dismiss.js';
         if (seenGenIds.has(gid)) continue;
         seenGenIds.add(gid);
       }
-      const vid = card.querySelector?.('video') as HTMLVideoElement | null;
-      const rawSrc = vid ? (vid.currentSrc || vid.getAttribute?.('src') || '').trim() : '';
+      const rawSrc = extractCardVideoSrc(card);
       const validSrc =
         rawSrc.startsWith('https://') && !isPromoOrStockVideoSrc(rawSrc) ? rawSrc : null;
       if (validSrc) seenSrcs.add(validSrc);
+      else if (gid) nudgeCardVideoLoad(card);
 
       const cardHasProgress = Boolean(
         card.querySelector?.('[role="progressbar"], mat-spinner, mat-progress-bar'),
+      ) || hasClassSafe(
+        card,
+        'appsDocsAiGenerativeaiVideoUiSidebarWizGeneratingvideogenerationthumbnailContainer',
       );
       const isCardFailed = hasClassSafe(
         card,
@@ -721,8 +773,10 @@ import { dismissBenignDialogs } from './shared/dialog-dismiss.js';
         src: validSrc,
         url: validSrc,
         prompt: extractCardPromptText(card),
-        inProgress: !isCardFailed && (cardHasProgress || (Boolean(gid) && !validSrc)),
-        hasProgress: !isCardFailed && (cardHasProgress || (Boolean(gid) && !validSrc)),
+        // A finished card whose https src has not lazy-loaded yet is NOT still
+        // generating; marking it in-progress blocks claim/download forever.
+        inProgress: !isCardFailed && cardHasProgress,
+        hasProgress: !isCardFailed && cardHasProgress,
         failed: isCardFailed,
         isError: isCardFailed,
       });

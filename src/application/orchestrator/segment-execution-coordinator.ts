@@ -2715,9 +2715,13 @@ export class SegmentExecutionCoordinator {
         if (remainingForWorker.length === 1 && unconsumedCards.length >= 1) {
           const t = remainingForWorker[0]!;
           const segBase = this.vidsBaselineBySegment.get(t.segmentId);
+          // Baseline-correlated: exactly one fresh card for exactly one target is
+          // this segment's clip even when the card prompt text does not match the
+          // rendered prompt (truncated/rewritten by Vids). Requiring an empty
+          // prompt here left generated clips unclaimed and undownloaded.
           const freshCards = !normalizeRealMediaId(t.mediaId) && segBase
             ? unconsumedCards.filter(c => !(c.mediaId && segBase.genIds.includes(c.mediaId)) &&
-                !segBase.videoSrcs.includes(c.videoSrc) && !c.normPrompt)
+                !segBase.videoSrcs.includes(c.videoSrc))
             : [];
           if (freshCards.length === 1) {
             matchedPairs.push({ target: t, card: freshCards[0]! });
@@ -2763,8 +2767,12 @@ export class SegmentExecutionCoordinator {
               remainingIds.delete(target.segmentId);
               this.vidsBaselineBySegment.delete(target.segmentId);
             }
-          } catch {
-            // Leave untouched so manual retry or subsequent claim can recover safely.
+          } catch (claimDlErr: unknown) {
+            // Leave the segment untouched for retry, but never fail silently:
+            // the reason (e.g. rejected download URL host) must be visible.
+            await this.persistence.appendLog('warn', 'failover',
+              `Vids 成片认领下载失败（片段 #${target.segmentIndex + 1}）：${claimDlErr instanceof Error ? claimDlErr.message : String(claimDlErr)}`,
+              { projectId: project.id, segmentId: target.segmentId }).catch(() => undefined);
           }
         }
         continue;
@@ -2854,8 +2862,10 @@ export class SegmentExecutionCoordinator {
             remainingIds.delete(workerTarget.segmentId);
             this.vidsBaselineBySegment.delete(workerTarget.segmentId);
           }
-        } catch {
-          // Leave untouched for user check or retry.
+        } catch (claimDlErr: unknown) {
+          await this.persistence.appendLog('warn', 'failover',
+            `Vids 成片认领下载失败（片段 #${workerTarget.segmentIndex + 1}）：${claimDlErr instanceof Error ? claimDlErr.message : String(claimDlErr)}`,
+            { projectId: project.id, segmentId: workerTarget.segmentId }).catch(() => undefined);
         }
       } else if (pollRes.state === 'in_progress') {
         await this.projectService.updateSegmentState(
@@ -3358,7 +3368,8 @@ export class SegmentExecutionCoordinator {
     // re-submit or switch tabs to recover a download after an accepted click.
     if (result.alreadySubmitted) {
       let observedRender = false;
-      const downloadFailed = effectivePlatform === 'flow' && Boolean(result.downloadUrl);
+      const downloadFailed = Boolean(result.downloadUrl) &&
+        (effectivePlatform === 'flow' || result.errorCode === 'VIDS_DOWNLOAD_FAILED');
       // The download handler already exhausted its bounded recovery or received a
       // terminal rejection. Retain its exact identity instead of matching a sibling.
       if (!downloadFailed && !abortedByStop && !stopping) {

@@ -56,6 +56,8 @@ export function isTrustedMediaDownloadUrl(rawUrl: string): boolean {
       host === 'labs.google' ||
       host.endsWith('.labs.google') ||
       host === 'docs.google.com' ||
+      host === 'drive.google.com' ||
+      /^lh\d+\.google\.com$/.test(host) ||
       host === 'storage.googleapis.com' ||
       host.endsWith('.googleusercontent.com') ||
       host.endsWith('.usercontent.google.com') ||

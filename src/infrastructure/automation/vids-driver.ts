@@ -516,13 +516,34 @@ export class VidsAutomationDriver implements AutomationDriver {
             };
           }
 
-          // 9. Controlled download
+          // 9. Controlled download. On failure keep the exact media identity so
+          // claim/retry re-downloads this clip instead of regenerating it.
           input.onProgress?.({ stage: 'downloading', progress: 0, message: 'Downloading Google Vids clip' });
-          const dl = await cdp.startDownloadAndWait({
-            url: readyUrl,
-            filename: input.downloadFilename,
-            mediaId: readyMediaId,
-          });
+          let dl: { downloadId: number; filePath: string };
+          try {
+            dl = await cdp.startDownloadAndWait({
+              url: readyUrl,
+              filename: input.downloadFilename,
+              mediaId: readyMediaId,
+            });
+          } catch (dlErr: unknown) {
+            return {
+              ok: false,
+              email,
+              creditsBefore: null,
+              creditsAfter: null,
+              mediaId: readyMediaId,
+              downloadUrl: readyUrl,
+              downloadedFilePath: null,
+              appliedDurationSec: actualAppliedDurationSec,
+              alreadySubmitted: true,
+              assignedClientId: input.clientId,
+              assignedTabId: activeTabId,
+              errorCode: 'VIDS_DOWNLOAD_FAILED',
+              error: `Vids 已生成但自动下载失败：${dlErr instanceof Error ? dlErr.message : String(dlErr)}`,
+              tempTabId: openedTempTabId,
+            };
+          }
 
           preserveTab = false;
           input.onProgress?.({ stage: 'ready', progress: 100, message: 'Google Vids clip downloaded' });
@@ -789,6 +810,7 @@ export class VidsAutomationDriver implements AutomationDriver {
       let readyUrl: string | null = null;
       let readyMediaId: string | null = null;
       let selfHealAttempted = false;
+      let lastPollDiag: { freshCards?: number; srcKind?: string; hasProgress?: boolean } | null = null;
 
       const pollParams = {
         acceptedGenerationId: baseline.acceptedGenerationId,
@@ -805,6 +827,7 @@ export class VidsAutomationDriver implements AutomationDriver {
         }
 
         let poll: {
+          diag?: { freshCards?: number; srcKind?: string; hasProgress?: boolean };
           state?: 'ready' | 'error' | 'in_progress' | 'waiting';
           ready: boolean;
           failed: boolean;
@@ -891,6 +914,7 @@ export class VidsAutomationDriver implements AutomationDriver {
           };
         }
 
+        if (poll?.diag) lastPollDiag = poll.diag;
         if (poll?.ready && poll.url && (!baseline.acceptedGenerationId || poll.mediaId === baseline.acceptedGenerationId)) {
           readyUrl = poll.url;
           readyMediaId = poll.mediaId ?? `vids_${input.segmentId}`;
@@ -954,19 +978,44 @@ export class VidsAutomationDriver implements AutomationDriver {
           assignedTabId: activeTabId,
           submittedAt,
           errorCode: 'WORKER_TIMEOUT',
-          error: `Google Vids generation timed out after ${maxWaitMs}ms`,
+          error: `Google Vids generation timed out after ${maxWaitMs}ms` +
+            (lastPollDiag
+              ? `（页面诊断：新成片卡片 ${lastPollDiag.freshCards ?? 0} 张，视频地址类型 ${lastPollDiag.srcKind ?? 'none'}，仍在生成 ${lastPollDiag.hasProgress ? '是' : '否'}；请截图 Vids 页面侧边栏成片卡片）`
+              : ''),
           tempTabId: openedTempTabId,
         };
       }
 
-      // 4. Controlled download via extension download API (no debugger attached)
+      // 4. Controlled download via extension download API (no debugger attached).
+      // On failure keep the exact media identity for claim/re-download.
       input.onProgress?.({ stage: 'downloading', progress: 0, message: 'Downloading Google Vids clip' });
       const dlRelay = new CdpSessionRelay(this.transport, input.clientId, activeTabId);
-      const dl = await dlRelay.startDownloadAndWait({
-        url: readyUrl,
-        filename: input.downloadFilename,
-        mediaId: readyMediaId,
-      });
+      let dl: { downloadId: number; filePath: string };
+      try {
+        dl = await dlRelay.startDownloadAndWait({
+          url: readyUrl,
+          filename: input.downloadFilename,
+          mediaId: readyMediaId,
+        });
+      } catch (dlErr: unknown) {
+        return {
+          ok: false,
+          email,
+          creditsBefore: null,
+          creditsAfter: null,
+          mediaId: readyMediaId,
+          downloadUrl: readyUrl,
+          downloadedFilePath: null,
+          appliedDurationSec: actualAppliedDurationSec,
+          alreadySubmitted: true,
+          assignedClientId: input.clientId,
+          assignedTabId: activeTabId,
+          submittedAt,
+          errorCode: 'VIDS_DOWNLOAD_FAILED',
+          error: `Vids 已生成但自动下载失败：${dlErr instanceof Error ? dlErr.message : String(dlErr)}`,
+          tempTabId: openedTempTabId,
+        };
+      }
 
       preserveTab = false;
       input.onProgress?.({ stage: 'ready', progress: 100, message: 'Google Vids clip downloaded' });
