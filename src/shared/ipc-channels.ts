@@ -11,6 +11,13 @@ export const IPC_CHANNELS = {
   revealInFolder: 'studio:reveal-in-folder',
   openExtensionDir: 'studio:open-extension-dir',
 
+  // Online auto-update (GitHub Releases via electron-updater)
+  appUpdateGetState: 'studio:app-update-get-state',
+  appUpdateDownload: 'studio:app-update-download',
+  appUpdateInstall: 'studio:app-update-install',
+  appUpdateOpenReleasePage: 'studio:app-update-open-release-page',
+  appUpdateState: 'studio:app-update-state',
+
   // Subtitle studio direct bridge (Page 2 independent workbench)
   subtitleInspectMedia: 'subtitle:inspect-media',
   subtitleExtractPeaks: 'subtitle:extract-peaks',

@@ -19,6 +19,8 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron';
 import { StudioEventHub } from '../application/event-hub.js';
+import { AppUpdater } from './app-updater.js';
+import type { AppUpdateState } from '../shared/app-update.js';
 import { PipelineOrchestrator } from '../application/pipeline-orchestrator.js';
 import { ProjectService, ServiceHttpError } from '../application/project-service.js';
 import {
@@ -128,6 +130,10 @@ let runtimeApiFilePath: string | null = null;
 let isShuttingDown = false;
 let shutdownComplete = false;
 let cspRegistered = false;
+let appUpdater: AppUpdater | null = null;
+// Set when the user confirmed 「重启完成升级」: cleanup already ran, so
+// before-quit must let electron-updater's quitAndInstall proceed.
+let installingAppUpdate = false;
 
 function resolveExtensionSourceDir(): string {
   if (app.isPackaged) {
@@ -396,6 +402,23 @@ function registerTrustedIpcHandlers(allowedAppOrigin: string): void {
       throw new Error('Local API server is not initialized yet');
     }
     return { ...serverConnectionInfo };
+  });
+
+  // --- Online auto-update ---
+  handleTrusted(IPC_CHANNELS.appUpdateGetState, (): AppUpdateState => {
+    return appUpdater?.getState() ?? { status: 'idle' };
+  });
+
+  handleTrusted(IPC_CHANNELS.appUpdateDownload, async (): Promise<void> => {
+    await appUpdater?.downloadUpdate();
+  });
+
+  handleTrusted(IPC_CHANNELS.appUpdateInstall, async (): Promise<void> => {
+    await appUpdater?.installUpdate();
+  });
+
+  handleTrusted(IPC_CHANNELS.appUpdateOpenReleasePage, async (): Promise<void> => {
+    await appUpdater?.openReleasePage();
   });
 
   handleTrusted(IPC_CHANNELS.selectLocalImages, async (): Promise<string[]> => {
@@ -1218,6 +1241,29 @@ if (!gotSingleInstanceLock) {
 
       await createMainWindow(rendererEntryUrl, allowedAppOrigin);
 
+      // Online auto-update: packaged builds only (AppUpdater.start no-ops
+      // in dev). First check is delayed so startup stays fast.
+      appUpdater = new AppUpdater(
+        (state) => {
+          const win = mainWindow;
+          if (win && !win.isDestroyed()) {
+            win.webContents.send(IPC_CHANNELS.appUpdateState, state);
+          }
+        },
+        async () => {
+          installingAppUpdate = true;
+          let guardTimer: ReturnType<typeof setTimeout> | undefined;
+          const guard = new Promise<void>((resolve) => {
+            guardTimer = setTimeout(resolve, 2500);
+            guardTimer.unref?.();
+          });
+          await Promise.race([cleanupResources(), guard]);
+          if (guardTimer) clearTimeout(guardTimer);
+          shutdownComplete = true;
+        },
+      );
+      appUpdater.start();
+
       app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) {
           void createMainWindow(rendererEntryUrl, allowedAppOrigin);
@@ -1236,7 +1282,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', (event) => {
-    if (shutdownComplete) return;
+    if (installingAppUpdate || shutdownComplete) return;
     event.preventDefault();
     if (isShuttingDown) return;
     isShuttingDown = true;

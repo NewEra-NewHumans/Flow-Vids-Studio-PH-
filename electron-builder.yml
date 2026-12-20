@@ -2,6 +2,15 @@ appId: com.flowvids.studio
 productName: "Flow-Vids Studio"
 compression: maximum
 asar: true
+# Online auto-update source (electron-updater). This bakes app-update.yml
+# into packaged builds and makes electron-builder emit latest.yml /
+# latest-mac.yml next to the installers; the release workflow uploads
+# those files to the GitHub Release. Publishing itself is done by the
+# workflow's softprops step, not by electron-builder (--publish never).
+publish:
+  provider: github
+  owner: NewEra-NewHumans
+  repo: Flow-Vids-Studio-PH-
 asarUnpack:
   - "package.json"
   - "**/node_modules/onnxruntime-node/**"
@@ -66,6 +75,10 @@ mac:
     - "!node_modules/onnxruntime-node/bin/napi-v6/darwin/x64"
   target:
     - target: dmg
+      arch:
+        - arm64
+    # electron-updater on macOS downloads the zip, not the dmg.
+    - target: zip
       arch:
         - arm64
 dmg:

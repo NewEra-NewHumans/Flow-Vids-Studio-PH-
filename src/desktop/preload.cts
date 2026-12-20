@@ -10,6 +10,7 @@ import type {
   SubtitleRunBatchRequest,
   SubtitleRunBatchResponse,
 } from '../shared/api-contract.js';
+import type { AppUpdateState } from '../shared/app-update.js';
 import type { IPC_CHANNELS } from '../shared/ipc-channels.js';
 import type {
   SubtitleProgressEvent,
@@ -31,6 +32,12 @@ const CHANNELS: {
   openPath: 'studio:open-path',
   revealInFolder: 'studio:reveal-in-folder',
   openExtensionDir: 'studio:open-extension-dir',
+
+  appUpdateGetState: 'studio:app-update-get-state',
+  appUpdateDownload: 'studio:app-update-download',
+  appUpdateInstall: 'studio:app-update-install',
+  appUpdateOpenReleasePage: 'studio:app-update-open-release-page',
+  appUpdateState: 'studio:app-update-state',
 
   subtitleInspectMedia: 'subtitle:inspect-media',
   subtitleExtractPeaks: 'subtitle:extract-peaks',
@@ -73,6 +80,28 @@ const studioBridge: StudioDesktopBridge = {
 
   openExtensionDir: (): Promise<string> =>
     ipcRenderer.invoke(CHANNELS.openExtensionDir),
+
+  appUpdateGetState: (): Promise<AppUpdateState> =>
+    ipcRenderer.invoke(CHANNELS.appUpdateGetState),
+
+  appUpdateDownload: (): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.appUpdateDownload),
+
+  appUpdateInstall: (): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.appUpdateInstall),
+
+  appUpdateOpenReleasePage: (): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.appUpdateOpenReleasePage),
+
+  onAppUpdateState: (listener: (state: AppUpdateState) => void): (() => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: AppUpdateState) => {
+      listener(payload);
+    };
+    ipcRenderer.on(CHANNELS.appUpdateState, wrapped);
+    return () => {
+      ipcRenderer.removeListener(CHANNELS.appUpdateState, wrapped);
+    };
+  },
 
   getPathForFile: (file: File): string => {
     try {

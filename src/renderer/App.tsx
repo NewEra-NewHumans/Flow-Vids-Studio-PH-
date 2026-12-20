@@ -17,6 +17,7 @@ import {
   SettingsModal,
   type SettingsTabId,
 } from './features/shared-shell/SettingsModal';
+import { AppUpdateBanner } from './features/shared-shell/AppUpdateBanner';
 import { ToastStack } from './features/shared-shell/ToastStack';
 import { TopHeaderBar } from './features/shared-shell/TopHeaderBar';
 import { SubtitleStudioPage } from './features/subtitle-studio/SubtitleStudioPage';
@@ -360,6 +361,7 @@ function StudioShell() {
       )}
 
       <ToastStack toasts={store.toasts} onDismiss={store.dismissToast} />
+      <AppUpdateBanner />
     </div>
   );
 }

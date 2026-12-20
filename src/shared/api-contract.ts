@@ -1,3 +1,4 @@
+import type { AppUpdateState } from './app-update.js';
 import type {
   AlignmentSettings,
   BatchStartRequest,
@@ -398,6 +399,14 @@ export interface StudioDesktopBridge {
   revealInFolder(targetPath: string): Promise<void>;
   openExtensionDir(): Promise<string>;
   getPathForFile(file: File): string;
+
+  // Online auto-update (GitHub Releases). Download/install only ever run
+  // after the user clicks in the update banner.
+  appUpdateGetState(): Promise<AppUpdateState>;
+  appUpdateDownload(): Promise<void>;
+  appUpdateInstall(): Promise<void>;
+  appUpdateOpenReleasePage(): Promise<void>;
+  onAppUpdateState(listener: (state: AppUpdateState) => void): () => void;
 
   // Page 2 Independent Subtitle Studio IPC Bridge
   subtitleInspectMedia(paths: string[]): Promise<InspectedMediaFile[]>;
