@@ -260,7 +260,7 @@ export async function probeMediaDurationMs(
   const ffmpegBin = resolveFfmpegPath(options.ffmpegPath);
   const headerRes = await runSpawnCapture(
     ffmpegBin,
-    ['-nostdin', '-hide_banner', '-i', filePath],
+    ['-nostdin', '-hide_banner', '-protocol_whitelist', 'file,pipe', '-i', filePath],
     options.signal,
   );
   const parsedHeader = parseDurationFromFfmpegStderr(headerRes.stderr);
@@ -270,7 +270,7 @@ export async function probeMediaDurationMs(
 
   const scanRes = await runSpawnCapture(
     ffmpegBin,
-    ['-nostdin', '-hide_banner', '-i', filePath, '-vn', '-f', 'null', '-'],
+    ['-nostdin', '-hide_banner', '-protocol_whitelist', 'file,pipe', '-i', filePath, '-vn', '-f', 'null', '-'],
     options.signal,
   );
   if (scanRes.code !== 0) {
@@ -302,6 +302,8 @@ export async function extractAudioTo16kMonoFloat32(
     '-nostats',
     '-threads',
     '0',
+    '-protocol_whitelist',
+    'file,pipe',
     '-i',
     filePath,
     '-vn',
@@ -358,6 +360,8 @@ export async function writePreviewWav16k(
     '-nostats',
     '-threads',
     '0',
+    '-protocol_whitelist',
+    'file,pipe',
     '-i',
     audioPath,
     '-vn',

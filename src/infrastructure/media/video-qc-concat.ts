@@ -476,6 +476,8 @@ export async function probeVideoClip(
     'json',
     '-show_format',
     '-show_streams',
+    '-protocol_whitelist',
+    'file,pipe',
     filePath,
   ];
 
@@ -496,7 +498,7 @@ export async function probeVideoClip(
     const resolvedFfmpeg = resolveFfmpegPath(options.ffmpegPath);
     const inspect = await runProcess(
       resolvedFfmpeg,
-      ['-nostdin', '-hide_banner', '-i', filePath],
+      ['-nostdin', '-hide_banner', '-protocol_whitelist', 'file,pipe', '-i', filePath],
       { signal: options.signal, timeoutMs },
     );
     const parsed = parseFfmpegInspectStderr(inspect.stderr, filePath, sizeBytes);
@@ -1047,7 +1049,7 @@ export async function concatVideoClips(options: ConcatVideoOptions): Promise<Con
 
       const inputArgs: string[] = [];
       for (const clip of options.clips) {
-        inputArgs.push('-i', path.resolve(clip.filePath));
+        inputArgs.push('-protocol_whitelist', 'file,pipe', '-i', path.resolve(clip.filePath));
       }
 
       const encoders =

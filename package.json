@@ -1,7 +1,7 @@
 {
   "name": "flow-vids-studio",
   "productName": "Flow-Vids Studio",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "Offline-first Flow/Vids automated video production, smart FFmpeg concatenation, and Burmese forced-alignment subtitle desktop studio",
@@ -22,7 +22,7 @@
     "package:mac": "npm run build && electron-builder --mac dmg --arm64 --publish never"
   },
   "dependencies": {
-    "onnxruntime-node": "^1.21.0",
+    "onnxruntime-node": "^1.31.0",
     "playwright-core": "1.64.0",
     "ws": "8.23.2",
     "yauzl": "3.4.0",
@@ -53,6 +53,8 @@
     "vitest": "5.0.5"
   },
   "overrides": {
-    "tar": "^8.0.2"
+    "tar": "^8.0.2",
+    "form-data@4": "^4.0.7",
+    "semver@~7.7.3": "^7.8.6"
   }
 }

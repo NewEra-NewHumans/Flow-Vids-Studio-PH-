@@ -492,8 +492,15 @@ export class StudioHttpApiServer {
         );
         return;
       }
-      const message = err instanceof Error ? err.message : String(err);
-      writeJson(res, 500, { error: message, code: 'INTERNAL_ERROR' }, corsHeaders);
+      // Do not leak internal exception text (may contain local paths) to clients;
+      // the full error stays in the server log for diagnosis.
+      console.error('[http-api] unhandled error:', err);
+      writeJson(
+        res,
+        500,
+        { error: '服务器内部错误，请查看应用日志', code: 'INTERNAL_ERROR' },
+        corsHeaders,
+      );
     }
   }
 

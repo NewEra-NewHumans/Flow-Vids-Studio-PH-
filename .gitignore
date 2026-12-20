@@ -13,3 +13,15 @@ test-results/
 release-verify-tmp/
 PROJECT_HANDOVER_AUDIT.md
 .agents/
+
+# Credentials / runtime secrets — never commit
+*.pem
+*.key
+*.p12
+bridge-secret.json
+runtime-api.json
+bridge-config.json
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
