@@ -1242,8 +1242,10 @@ if (!gotSingleInstanceLock) {
       await createMainWindow(rendererEntryUrl, allowedAppOrigin);
 
       // Online auto-update: packaged builds only (AppUpdater.start no-ops
-      // in dev). First check is delayed so startup stays fast.
-      appUpdater = new AppUpdater(
+      // in dev). First check is delayed so startup stays fast. Guarded:
+      // an updater failure must never stop the app from opening.
+      try {
+        appUpdater = new AppUpdater(
         (state) => {
           const win = mainWindow;
           if (win && !win.isDestroyed()) {
@@ -1261,8 +1263,12 @@ if (!gotSingleInstanceLock) {
           if (guardTimer) clearTimeout(guardTimer);
           shutdownComplete = true;
         },
-      );
-      appUpdater.start();
+        );
+        appUpdater.start();
+      } catch (err) {
+        console.error('[app-updater] init failed, continuing without auto-update:', err);
+        appUpdater = null;
+      }
 
       app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) {

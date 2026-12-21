@@ -1,7 +1,7 @@
 {
   "name": "flow-vids-studio",
   "productName": "Flow-Vids Studio",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "private": true,
   "type": "module",
   "description": "Offline-first Flow/Vids automated video production, smart FFmpeg concatenation, and Burmese forced-alignment subtitle desktop studio",

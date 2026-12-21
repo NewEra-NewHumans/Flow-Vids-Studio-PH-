@@ -1,5 +1,10 @@
 import { app, shell } from 'electron';
-import { autoUpdater } from 'electron-updater';
+// electron-updater is CommonJS and exposes `autoUpdater` via an exports
+// getter that Node's ESM loader cannot statically detect, so a named
+// import (`import { autoUpdater }`) crashes the main process at load
+// time in packaged builds (v1.1.4). Default-import and destructure.
+import electronUpdater from 'electron-updater';
+import type { AppUpdater as ElectronAutoUpdater } from 'electron-updater';
 import {
   APP_UPDATE_RELEASES_LATEST_URL,
   INITIAL_APP_UPDATE_STATE,
@@ -32,6 +37,7 @@ export class AppUpdater {
   private state: AppUpdateState = INITIAL_APP_UPDATE_STATE;
   private timers: NodeJS.Timeout[] = [];
   private started = false;
+  private updater: ElectronAutoUpdater | null = null;
 
   public constructor(
     private readonly emitState: (state: AppUpdateState) => void,
@@ -46,52 +52,63 @@ export class AppUpdater {
     if (this.started || !app.isPackaged) return;
     this.started = true;
 
-    autoUpdater.autoDownload = false;
-    autoUpdater.autoInstallOnAppQuit = false;
-    autoUpdater.logger = {
-      info: (message: unknown) => console.info('[app-updater]', message),
-      warn: (message: unknown) => console.warn('[app-updater]', message),
-      error: (message: unknown) => console.error('[app-updater]', message),
-      debug: () => undefined,
-    };
+    // Auto-update must never take the app down: any failure to load or
+    // initialise the updater is log-only and the app opens normally.
+    try {
+      const { autoUpdater } = electronUpdater;
+      this.updater = autoUpdater;
 
-    autoUpdater.on('update-available', (info) => {
-      this.dispatch({
-        type: 'update-available',
-        version: info.version,
-        platform: process.platform,
-      });
-    });
-    autoUpdater.on('update-not-available', () => {
-      this.dispatch({ type: 'update-not-available' });
-    });
-    autoUpdater.on('download-progress', (progress) => {
-      this.dispatch({ type: 'download-progress', percent: progress.percent });
-    });
-    autoUpdater.on('update-downloaded', (info) => {
-      this.dispatch({ type: 'update-downloaded', version: info.version });
-    });
-    autoUpdater.on('error', (err) => {
-      console.error('[app-updater] error:', err);
-      // Only bother the user when a download they asked for failed.
-      // Periodic check failures (offline, rate limit) stay in the log.
-      if (this.state.status === 'downloading') {
+      autoUpdater.autoDownload = false;
+      autoUpdater.autoInstallOnAppQuit = false;
+      autoUpdater.logger = {
+        info: (message: unknown) => console.info('[app-updater]', message),
+        warn: (message: unknown) => console.warn('[app-updater]', message),
+        error: (message: unknown) => console.error('[app-updater]', message),
+        debug: () => undefined,
+      };
+
+      autoUpdater.on('update-available', (info) => {
         this.dispatch({
-          type: 'error',
-          message: err instanceof Error ? err.message : String(err),
+          type: 'update-available',
+          version: info.version,
+          platform: process.platform,
         });
-      }
-    });
+      });
+      autoUpdater.on('update-not-available', () => {
+        this.dispatch({ type: 'update-not-available' });
+      });
+      autoUpdater.on('download-progress', (progress) => {
+        this.dispatch({ type: 'download-progress', percent: progress.percent });
+      });
+      autoUpdater.on('update-downloaded', (info) => {
+        this.dispatch({ type: 'update-downloaded', version: info.version });
+      });
+      autoUpdater.on('error', (err) => {
+        console.error('[app-updater] error:', err);
+        // Only bother the user when a download they asked for failed.
+        // Periodic check failures (offline, rate limit) stay in the log.
+        if (this.state.status === 'downloading') {
+          this.dispatch({
+            type: 'error',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
 
-    const firstCheck = setTimeout(() => {
-      void this.checkForUpdates();
-    }, FIRST_CHECK_DELAY_MS);
-    firstCheck.unref?.();
-    const interval = setInterval(() => {
-      void this.checkForUpdates();
-    }, CHECK_INTERVAL_MS);
-    interval.unref?.();
-    this.timers = [firstCheck, interval];
+      const firstCheck = setTimeout(() => {
+        void this.checkForUpdates();
+      }, FIRST_CHECK_DELAY_MS);
+      firstCheck.unref?.();
+      const interval = setInterval(() => {
+        void this.checkForUpdates();
+      }, CHECK_INTERVAL_MS);
+      interval.unref?.();
+      this.timers = [firstCheck, interval];
+    } catch (err) {
+      console.error('[app-updater] init failed, auto-update disabled:', err);
+      this.updater = null;
+      this.timers = [];
+    }
   }
 
   public stop(): void {
@@ -109,7 +126,7 @@ export class AppUpdater {
       return;
     }
     try {
-      await autoUpdater.checkForUpdates();
+      await this.updater?.checkForUpdates();
     } catch (err) {
       console.error('[app-updater] check failed:', err);
     }
@@ -129,7 +146,8 @@ export class AppUpdater {
     if (!version) return;
     this.dispatch({ type: 'download-started', version });
     try {
-      await autoUpdater.downloadUpdate();
+      if (!this.updater) throw new Error('auto-updater unavailable');
+      await this.updater.downloadUpdate();
     } catch (err) {
       console.error('[app-updater] download failed:', err);
       this.dispatch({
@@ -145,7 +163,7 @@ export class AppUpdater {
     // Let main run its normal resource cleanup first; prepareForInstall
     // also flags before-quit to let quitAndInstall through.
     await this.prepareForInstall();
-    autoUpdater.quitAndInstall(false, true);
+    this.updater?.quitAndInstall(false, true);
   }
 
   public async openReleasePage(): Promise<void> {
