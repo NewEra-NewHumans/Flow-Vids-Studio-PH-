@@ -399,14 +399,10 @@ export function buildVidsSettingsScript(params: {
           }
         }
 
-        if (Number(sliderInput.value) !== desiredDuration) {
-          sliderInput.value = String(desiredDuration);
-          sliderInput.setAttribute('value', String(desiredDuration));
-          sliderInput.dispatchEvent(new Event('input', { bubbles: true }));
-          sliderInput.dispatchEvent(new Event('change', { bubbles: true }));
-          await sleep(120);
-        }
-
+        // Keyboard stepping before any direct value write: writing value/aria
+        // ourselves and reading it back is a fake verification (the page's
+        // internal state may stay at its default, e.g. 10s). The pill text
+        // after closing the popover is the authoritative readback below.
         const currentVal = Number(sliderInput.value || sliderInput.getAttribute('aria-valuenow') || NaN);
         if (Number.isFinite(currentVal) && currentVal !== desiredDuration && typeof sliderInput.focus === 'function') {
           sliderInput.focus();
@@ -417,6 +413,14 @@ export function buildVidsSettingsScript(params: {
             sliderInput.dispatchEvent(new KeyboardEvent('keyup', { key, code: key, bubbles: true, cancelable: true }));
           }
           await sleep(150);
+        }
+
+        if (Number(sliderInput.value) !== desiredDuration) {
+          sliderInput.value = String(desiredDuration);
+          sliderInput.setAttribute('value', String(desiredDuration));
+          sliderInput.dispatchEvent(new Event('input', { bubbles: true }));
+          sliderInput.dispatchEvent(new Event('change', { bubbles: true }));
+          await sleep(120);
         }
       }
 
@@ -452,8 +456,26 @@ export function buildVidsSettingsScript(params: {
     if (pillTextAfter && pillTextAfter !== pillTextBefore) {
       changed = true;
     }
-    if (appliedDurationSec === null) {
-      appliedDurationSec = parseDurationFromPill(pillTextAfter) ?? parseDurationFromPill(pillTextBefore) ?? targetDuration;
+    const pillDurationSec = parseDurationFromPill(pillTextAfter);
+    if (pillDurationSec !== null) {
+      // The settings pill is page-owned state, unlike a slider value we may
+      // have written ourselves. Trust it over the in-popover readback and
+      // fail closed on mismatch instead of silently generating at the
+      // page default duration and wasting quota.
+      appliedDurationSec = pillDurationSec;
+      if (pillDurationSec !== targetDuration) {
+        return {
+          ok: false,
+          applied: false,
+          appliedDurationSec: pillDurationSec,
+          appliedAspectRatio: readAspect(currentPill) ?? appliedAspectRatio,
+          pillTextBefore,
+          pillTextAfter,
+          error: 'Vids 时长未生效：页面显示 ' + pillDurationSec + ' 秒，目标 ' + targetDuration + ' 秒，已停止本次提交，避免用错时长浪费额度',
+        };
+      }
+    } else if (appliedDurationSec === null) {
+      appliedDurationSec = parseDurationFromPill(pillTextBefore) ?? targetDuration;
     }
     appliedAspectRatio = readAspect(currentPill) ?? appliedAspectRatio;
     if (appliedAspectRatio !== expected) {

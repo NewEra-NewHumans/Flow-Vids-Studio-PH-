@@ -560,6 +560,16 @@ describe('Vids Driver Modular Units', () => {
       expect(s).not.toMatch(/window\.fetch\s*=|XMLHttpRequest\.prototype|Object\.prototype/);
     }
 
+    // Duration must not be "verified" by reading back a value we wrote
+    // ourselves: keyboard stepping runs before the direct value write, and
+    // the page-owned settings pill is checked fail-closed after closing.
+    const settingsScript = buildVidsSettingsScript({ aspectRatio: '9:16', durationSec: 6 });
+    expect(settingsScript.indexOf('ArrowRight')).toBeLessThan(
+      settingsScript.indexOf('sliderInput.value = String(desiredDuration)'),
+    );
+    expect(settingsScript).toContain('Vids 时长未生效');
+    expect(settingsScript).toContain('pillDurationSec !== targetDuration');
+
     const studioVidsSource = await fs.readFile(
       path.resolve(process.cwd(), 'extension/workers/studio--vids.ts'),
       'utf8',
